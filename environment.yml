@@ -1,0 +1,18 @@
+# Conda environment for the whole repo.
+#
+#   conda env create -f environment.yml      # first time
+#   conda env update -f environment.yml      # after someone adds a dependency
+#   conda activate rl
+#
+# PyTorch comes from PyPI: on Linux this is the CUDA build (works on CPU too, ~3 GB);
+# on macOS / Windows it is the CPU build. For a small CPU-only install on Linux,
+# or a specific CUDA version, see SETUP.md, "Option B".
+name: rl
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - torch>=2.3
+      - -r requirements.txt

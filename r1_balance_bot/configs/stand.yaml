@@ -1,0 +1,22 @@
+# Stage 1: stand still.
+# The command is always (vx, wz) = (0, 0). The robot starts slightly tilted, gets
+# random pushes, and its mass/friction/motor strength vary every episode.
+#
+# Only values that differ from the defaults in balance_bot/env.py (env) and
+# train.py (ppo) need to be listed. Everything here is a normal starting point.
+name: stand
+
+env:
+  commands:
+    vx_range: [0.0, 0.0]
+    wz_range: [0.0, 0.0]
+    zero_prob: 1.0
+  init:
+    pitch: 0.15          # start tilted up to ±0.15 rad (~9°)
+  push:
+    enabled: true
+    force: 4.0           # N, up to; a 1.2 kg robot will notice this
+
+ppo:
+  total_timesteps: 3000000   # ~10–20 min on a laptop CPU
+  n_envs: 16

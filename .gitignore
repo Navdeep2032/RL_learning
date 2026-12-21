@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Training / evaluation outputs (large, machine-specific)
+runs/
+eval_out/
+checkpoints/
+*.zip
+!**/pretrained/*.zip
+
+# p1_qlearning outputs
+p1_qlearning/curve_*.png
+p1_qlearning/Q_*.npy
+
+# Simulator / OS / editor noise
+MUJOCO_LOG.TXT
+.DS_Store
+.vscode/
+.idea/
+
+# Personal files that shouldn't go to the shared repo
+personal/

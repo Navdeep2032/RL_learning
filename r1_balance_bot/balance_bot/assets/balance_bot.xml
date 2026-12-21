@@ -1,0 +1,88 @@
+<!--
+  Two-wheeled self-balancing robot (inverted pendulum on wheels).
+
+  Frame convention (body frame of the chassis):
+    +x = forward, +y = left, +z = up.
+    Pitch > 0  = top of the robot tilts FORWARD (rotation about +y).
+    Wheel joint velocity > 0 = wheel rolls the robot FORWARD.
+
+  Two independent wheels on the same axle line (not mechanically coupled).
+  Each wheel has its own motor; the env applies a torque-speed limit on top.
+
+  Approximate numbers (edit here, then retrain):
+    wheel radius      0.05 m          axle half-track  0.09 m
+    chassis mass      1.0 kg          wheel mass       0.1 kg each
+    chassis COM       0.13 m above the axle
+-->
+<mujoco model="balance_bot">
+  <compiler angle="radian" autolimits="true"/>
+
+  <!-- 2 ms physics step; the env runs the policy every 5 steps (100 Hz). -->
+  <option timestep="0.002" integrator="implicitfast"/>
+
+  <visual>
+    <global offwidth="1280" offheight="720"/>
+    <headlight ambient="0.4 0.4 0.4" diffuse="0.6 0.6 0.6"/>
+  </visual>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.82 0.84 0.86" rgb2="0.70 0.72 0.75"
+             width="512" height="512" mark="edge" markrgb="0.5 0.5 0.5"/>
+    <material name="grid" texture="grid" texrepeat="8 8" reflectance="0.05"/>
+    <material name="chassis" rgba="0.20 0.45 0.80 1"/>
+    <material name="wheel" rgba="0.12 0.12 0.12 1"/>
+    <material name="front" rgba="0.90 0.35 0.20 1"/>
+  </asset>
+
+  <default>
+    <geom friction="1.0 0.005 0.0001"/>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="grid"/>
+
+    <!-- The chassis origin sits on the axle line, at wheel-radius height. -->
+    <body name="chassis" pos="0 0 0.05">
+      <freejoint name="root"/>
+
+      <!-- Main body (a tall box). Its centre is 0.13 m above the axle. -->
+      <geom name="chassis_geom" type="box" size="0.03 0.07 0.11" pos="0 0 0.13"
+            mass="1.0" material="chassis"/>
+      <!-- Orange marker on the FRONT face (visual only, no collision, no mass). -->
+      <geom name="front_marker" type="box" size="0.005 0.04 0.02" pos="0.033 0 0.20"
+            contype="0" conaffinity="0" mass="0" material="front"/>
+
+      <!-- IMU mounted on the chassis, aligned with the body frame. -->
+      <site name="imu" pos="0 0 0.10" size="0.01"/>
+
+      <body name="wheel_left" pos="0 0.09 0">
+        <joint name="wheel_left" type="hinge" axis="0 1 0" damping="0.0005"/>
+        <geom name="wheel_left_geom" type="cylinder" size="0.05 0.012" euler="1.5708 0 0"
+              mass="0.1" material="wheel"/>
+      </body>
+
+      <body name="wheel_right" pos="0 -0.09 0">
+        <joint name="wheel_right" type="hinge" axis="0 1 0" damping="0.0005"/>
+        <geom name="wheel_right_geom" type="cylinder" size="0.05 0.012" euler="1.5708 0 0"
+              mass="0.1" material="wheel"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- Torque motors: ctrl = torque in N·m. The env clips it to the motor's
+       torque-speed curve (see env config "motor"), so this range is only a hard cap. -->
+  <actuator>
+    <motor name="motor_left" joint="wheel_left" gear="1" ctrlrange="-5 5"/>
+    <motor name="motor_right" joint="wheel_right" gear="1" ctrlrange="-5 5"/>
+  </actuator>
+
+  <sensor>
+    <!-- IMU: accelerometer and gyroscope, in the IMU (body) frame. -->
+    <accelerometer name="imu_accel" site="imu"/>
+    <gyro name="imu_gyro" site="imu"/>
+    <!-- Wheel encoders: joint velocity relative to the chassis (rad/s). -->
+    <jointvel name="enc_left" joint="wheel_left"/>
+    <jointvel name="enc_right" joint="wheel_right"/>
+  </sensor>
+</mujoco>

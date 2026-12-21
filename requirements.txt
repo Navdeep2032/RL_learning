@@ -1,0 +1,22 @@
+# Python dependencies shared by every workspace in this repo.
+#
+# Install PyTorch FIRST (see SETUP.md: CPU vs NVIDIA GPU), then:
+#     pip install -r requirements.txt
+#
+# Adding a dependency? Add it here with a minimum version and a comment saying
+# which workspace needs it, then tell everyone to run:  pip install -r requirements.txt
+
+numpy>=1.26
+matplotlib>=3.8
+pandas>=2.0               # used by stable-baselines3
+pyyaml>=6.0               # config files
+tqdm>=4.66                # progress bars
+rich>=13.0                # progress bars (stable-baselines3)
+
+gymnasium>=1.0            # RL environment API              (all workspaces)
+mujoco>=3.2               # physics simulator               (r1_balance_bot)
+stable-baselines3>=2.4    # PPO implementation              (r1_balance_bot)
+tensorboard>=2.15         # training curves                 (r1_balance_bot)
+
+# Optional:
+# pygame>=2.5             # only for `python qlearning.py --watch` (p1_qlearning)

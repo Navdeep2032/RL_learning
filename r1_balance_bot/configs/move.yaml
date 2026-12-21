@@ -1,0 +1,24 @@
+# Stage 2: drive forward/backward and turn, starting from the stand-still policy.
+#
+#   python train.py --config configs/move.yaml --init-from runs/stand_<time>/final_model.zip
+#
+# Commands are resampled every 3–5 s. 20% of commands are (0, 0), so the robot
+# does not forget how to stand still.
+name: move
+
+env:
+  commands:
+    vx_range: [-0.6, 0.6]    # m/s
+    wz_range: [-1.5, 1.5]    # rad/s
+    zero_prob: 0.2
+    resample_seconds: [3.0, 5.0]
+  init:
+    pitch: 0.1
+  push:
+    enabled: true
+    force: 4.0
+
+ppo:
+  total_timesteps: 5000000
+  n_envs: 16
+  learning_rate: 2.0e-4      # a bit lower: we are fine-tuning, not starting from scratch
