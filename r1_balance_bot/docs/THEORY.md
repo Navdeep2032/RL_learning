@@ -71,7 +71,7 @@ Three approaches, from easiest to most interesting:
 
 For better data, use **DAgger**: run the *small* model, record what the *big* policy would have done in those states, refit, and repeat.
 
-**(c) Train a tiny policy directly.** `ppo.net_arch: []` makes PPO train a *linear* policy (12 inputs → 2 outputs, 26 numbers in total). `[4]` gives a tiny one-hidden-layer network. Compare performance and gains with PID and with the 64×64 MLP.
+**(c) Train a tiny policy directly.** `ppo.net_arch: []` with `ppo.vf_net_arch: [64, 64]` makes PPO train a *linear* policy (12 inputs → 2 outputs, 26 numbers in total) with a full-size critic. Without the big critic it fails to learn: see README §4.2, which also reads the trained policy's gains. `[4]` gives a tiny one-hidden-layer network. Compare performance and gains with PID and with the 64×64 MLP.
 
 **Then compute LQR yourself.** Linearise the MuJoCo model with `mujoco.mjd_transitionFD` to get `A` and `B`. Choose a cost `Q, R` that matches the reward weights, and solve the Riccati equation (`scipy.linalg.solve_discrete_are`). Now you have three sets of gains, PID (hand-tuned), LQR (optimal under the linear model) and RL (learned), for the same robot.
 

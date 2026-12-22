@@ -227,7 +227,49 @@ All runs: stage 1, 3M steps, evaluated on the same 20 seeds with randomisation a
 - **Fix B vs PID:** it survives the 8 N pushes (twice the training strength) with a *smaller* lean than PID (7.4° vs 11.2°), using about half the torque, with smoother commands. But it **holds position worse**. Each randomised robot settles at its own constant speed (spread ±0.2 m/s across seeds, compared with ±0.001 for PID). That's the missing **integral term** predicted in [`docs/THEORY.md`](docs/THEORY.md): the memoryless MLP can't integrate the speed error to find the exact lean angle that an off-centre COM needs.
 - **Possible next fixes:** a narrower σ after balance is learned (reward curriculum), or give the policy memory (an integrated speed error in the observation, or an LSTM policy).
 
-PPO settings are under `ppo:` in the config. The defaults (`train.py`, `DEFAULT_PPO`) are 16 parallel environments, 512 steps each per update, a 64×64 tanh MLP, and running on the CPU (faster than a GPU for networks this small).
+### 4.2 Network-size sweep: how small can the policy be?
+Same reward and settings as fix B; only `ppo.net_arch` changes. Each was evaluated on the same 20 seeds with `compare.py`.
+
+| Policy (`net_arch`) | Actor size | Survival (4 N pushes) | Max \|pitch\| | Drift | Survival (8 N pushes) | Max \|pitch\| (8 N) |
+|---|---|---|---|---|---|---|
+| PID baseline | 7 gains | 100% | 4.3° | 0.21 m | 100% | 11.2° |
+| `[64, 64]` (fix B) | 5,122 | 100% | 3.3° | 1.63 m | 100% | 7.4° |
+| `[16, 16]` | 514 | 100% | 2.7° | 3.06 m | 100% | 4.9° |
+| `[8]` | 122 | **0%** (falls in ~1.3 s) | — | — | 0% | — |
+| `[]` (linear) | 26 | **0%** (falls in ~1.3 s) | — | — | 0% | — |
+
+- **16×16 is enough**, and it's 10× smaller than 64×64. It has the smallest lean under pushes, but it drifts the most.
+- **The 8-neuron and linear policies failed because of training, not because they were too small.** A *linear* model fitted to PID-without-I (`torque = W·obs + b`, 26 numbers) balances on 100% of seeds (R² = 0.999), so a 26-number solution exists. The failed policies pushed the right way, but with about 10× too little torque.
+- **The cause was the critic.** `net_arch` shrinks the critic along with the actor, and a tiny critic can't predict "about to fall", so its feedback is poor. Keeping the critic at 64×64 (`ppo.vf_net_arch: [64, 64]`) fixes it:
+
+| Actor | Critic | Survival (4 N) | Max \|pitch\| | Drift | Survival (8 N) | Mean \|torque\| |
+|---|---|---|---|---|---|---|
+| `[8]` | `[8]` | 0% | — | — | 0% | — |
+| `[8]` | `[64, 64]` | **100%** | 3.8° | 1.72 m | **100%** | 0.006 N·m |
+| `[]` linear | `[]` linear | 0% | — | — | 0% | — |
+| **`[]` linear (26 numbers)** | `[64, 64]` | **100%** | 4.0° | **1.56 m** | **100%** | **0.004 N·m** |
+
+  **Lesson:** in actor–critic RL, the critic only matters during training (it's thrown away afterwards), but it still needs enough capacity. A small *deployed* policy can still use a big critic to learn.
+- **The 26-number RL policy, read as an equation** (forward/balance part, averaged over both wheels):
+
+| Input | RL linear policy | PID without I (fitted) |
+|---|---|---|
+| tilt (`grav_x` ≈ pitch, per rad) | +0.70 | +6.00 |
+| tilt rate (`gyro_y`, ×0.25 scaling) | +0.57 | +2.30 |
+| wheel speeds (each) | +0.08 | +0.75 |
+| **last action (each)** | **+0.26** | 0.00 |
+| roll, yaw rate, commands, bias | ≈ 0 | ≈ 0 |
+
+  - **Same structure as PID.** It's P on tilt, D on tilt rate and speed feedback, all positive, and it ignores the inputs PID ignores. Nobody told it which signals matter.
+  - **Its own trick: a smoothing filter.** It reuses about 52% of its previous command each step, because the `action_rate` penalty pays for smooth commands.
+  - **Gentler gains.** Allowing for that filter, its effective gains are about 1.5 per rad of tilt and 0.30 per rad/s of tilt rate, against PID's 6.0 and 0.58. That's about 4× softer on tilt, with relatively more damping (Kd/Kp 0.20 vs 0.10). The `torque` penalty pays for a soft controller, so it uses the least torque of all.
+- **The drift is the missing I term.** PID *without* its I term drifts 1.28 m, close to every RL policy's 1.5–1.7 m. Full PID drifts only 0.21 m.
+
+PPO settings are under `ppo:` in the config. The defaults (`train.py`, `DEFAULT_PPO`) are:
+- 16 parallel environments, 512 steps each per update;
+- a 64×64 tanh MLP for the actor (`net_arch`) and the same for the critic (`vf_net_arch: null` means same as the actor);
+- running on the CPU (faster than a GPU for networks this small);
+- environment workers started with `fork` on Linux (`start_method: auto`). This uses about 25 MB per worker, instead of about 300 MB with `forkserver`, at the same speed.
 
 ---
 
@@ -300,7 +342,7 @@ Any setting in `DEFAULT_CONFIG` in `balance_bot/env.py` (and `DEFAULT_PPO` in `t
 3. **IMU only** (`obs.wheel_encoders: false`): can it stand still? Look at the `drift` metric and the path plot.
 4. **No randomisation** (`randomize.enabled: false`), then evaluate on randomised robots. This is a small sim-to-real gap.
 5. **Weaker motor** (`motor.max_torque: 0.15`): how big a push can it survive now? Compare with PID.
-6. **Smaller network:** `ppo.net_arch: [8]`, then `ppo.net_arch: []`. The second is a *linear* policy: just 26 numbers, `torque = W·obs + b`. Does it still balance? This is the bridge to stage 3. (Note: this setting also shrinks the critic, which can make learning slower.)
+6. **Smaller network:** `ppo.net_arch: [8]`, then `ppo.net_arch: []`. The second is a *linear* policy: just 26 numbers, `torque = W·obs + b`. Try each with and without `ppo.vf_net_arch: [64, 64]` (a big critic), and see §4.2 for what we found. This is the bridge to stage 3.
 7. **Control rate:** `control_hz: 25` vs `100`. The robot falls within about 0.1 s, so how slow can control get before it fails?
 8. **Seeds:** train stage 1 three times, with `--seed 0`, `--seed 1` and `--seed 2`. How different are the results? (RL is noisy, so always compare across seeds.)
 
@@ -335,4 +377,5 @@ To change **the robot**, edit the XML. To change **the task** (rewards, noise, c
 | Viewer doesn't open (Linux, Wayland or SSH) | See SETUP.md → Troubleshooting. Training doesn't need the viewer |
 | macOS: viewer error | Run with `mjpython evaluate.py ...` instead of `python` |
 | `exact_match` error with `--init-from` | The new config changed the observation size or network shape: they must match the old model |
-| Training is slow | Lower `--n-envs` if your CPU has few cores; close the viewer; use `device: cpu` |
+| Training is slow | **Laptop on battery?** Plug in: power-saving mode cut speed from about 9,000 to about 3,800 steps/s on the test laptop. Otherwise, lower `--n-envs` if your CPU has few cores, close the viewer, use `device: cpu` |
+| Training crashes at startup with `BrokenPipeError` | A worker ran out of memory. On Linux, workers use `fork` (~25 MB each). On macOS/Windows they need ~300 MB each, so use `--n-envs 4` or run one training at a time |

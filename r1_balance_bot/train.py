@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import sys
 import time
 from pathlib import Path
 
@@ -42,13 +43,15 @@ DEFAULT_PPO = {
     "ent_coef": 0.0,
     "vf_coef": 0.5,
     "max_grad_norm": 0.5,
-    "net_arch": [64, 64],
+    "net_arch": [64, 64],      # actor (policy) hidden layers; [] = linear policy
+    "vf_net_arch": None,       # critic hidden layers; None = same as net_arch
     "activation": "tanh",
     "log_std_init": -1.0,      # initial action noise std = e^-1 ≈ 0.37 (in normalised torque)
     "device": "cpu",           # small MLPs are faster on CPU than on GPU
     "torch_threads": 1,        # CPU threads for PyTorch. More is NOT faster for a 64x64 MLP, and
                                # the default (one per core) makes parallel runs fight over the CPU
     "checkpoint_every": 250_000,
+    "start_method": "auto",    # env worker processes: auto = fork on Linux (low memory), forkserver elsewhere
     "seed": 0,
 }
 
@@ -109,8 +112,14 @@ def main():
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
 
     vec_cls = SubprocVecEnv if p["n_envs"] > 1 else DummyVecEnv
+    # On Linux, "fork" workers share the parent's memory (~20 MB each instead of ~300 MB with
+    # the default "forkserver", which re-imports PyTorch in every worker). macOS/Windows can't fork safely.
+    sm = p["start_method"]
+    if sm == "auto":
+        sm = "fork" if sys.platform.startswith("linux") else None
+    vec_kwargs = {"start_method": sm} if vec_cls is SubprocVecEnv and sm else None
     venv = make_vec_env(BalanceBotEnv, n_envs=p["n_envs"], seed=p["seed"],
-                        env_kwargs={"config": cfg["env"]}, vec_env_cls=vec_cls)
+                        env_kwargs={"config": cfg["env"]}, vec_env_cls=vec_cls, vec_env_kwargs=vec_kwargs)
 
     import torch.nn as nn  # noqa: E402
     act = {"tanh": nn.Tanh, "relu": nn.ReLU, "elu": nn.ELU}[p["activation"]]
@@ -120,7 +129,8 @@ def main():
         learning_rate=p["learning_rate"], gamma=p["gamma"], gae_lambda=p["gae_lambda"],
         clip_range=p["clip_range"], ent_coef=p["ent_coef"], vf_coef=p["vf_coef"],
         max_grad_norm=p["max_grad_norm"], seed=p["seed"], device=p["device"],
-        policy_kwargs={"net_arch": {"pi": p["net_arch"], "vf": p["net_arch"]},
+        policy_kwargs={"net_arch": {"pi": p["net_arch"],
+                                    "vf": p["net_arch"] if p["vf_net_arch"] is None else p["vf_net_arch"]},
                        "activation_fn": act, "log_std_init": p["log_std_init"]},
         tensorboard_log=str(run_dir / "tb"), verbose=1,
     )
