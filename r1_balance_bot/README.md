@@ -4,7 +4,7 @@ The first robotics workspace. A two-wheeled robot (an inverted pendulum on wheel
 
 1. **Stage 1: stand still.** The command is `(vx, wz) = (0, 0)`. It has to keep balance through random pushes.
 2. **Stage 2: drive and turn.** It follows a forward-speed command `vx` and a turn-rate command `wz`.
-3. **Stage 3 (next): shrink it.** Distil the policy into a tiny model you can read like an equation, and check whether it ended up looking like a **PID controller**. See [`docs/THEORY.md`](docs/THEORY.md).
+3. **Stage 3: shrink it.** Train a tiny model you can read like an equation, and check whether it ended up looking like a **PID controller**. Result: a **28-number linear policy** stands, drives and turns, with every PID term (P, D, I, speed feedback, turning) learned with the right sign. See §4.3–4.5 and [`docs/THEORY.md`](docs/THEORY.md).
 
 A hand-tuned **PID controller** is included as the baseline to beat, and as the reference for stage 3.
 
@@ -74,7 +74,7 @@ python evaluate.py --model runs/stand_<time>/final_model.zip --render
 # 3. Stage 2: learn to drive and turn, starting from the stand-still policy
 python train.py --config configs/move.yaml --init-from runs/stand_<time>/final_model.zip
 
-# 4. Drive it yourself with the arrow keys
+# 4. Drive it yourself: W/S speed, A/D turn, P push, R reset
 python evaluate.py --model runs/move_<time>/final_model.zip --scenario teleop
 ```
 - **`<time>`** is the timestamp in the run folder's name. `train.py` prints the full path when it finishes, or use `ls runs/` (Tab-completion works too).
@@ -131,6 +131,7 @@ sensors ─► observation (12 numbers) ─► policy (MLP 64×64) ─► action
 | 6–7 | `wheel_vel_l, wheel_vel_r` | Wheel speeds relative to the chassis | Wheel encoders | × 0.05 |
 | 8–9 | `cmd_vx, cmd_wz` | The command: forward speed [m/s], turn rate [rad/s] | Command | wz × 0.5 |
 | 10–11 | `last_action_l, last_action_r` | What the policy output last step | Policy | — |
+| (12) | `speed_err_int` | **Optional** (`obs.speed_integral: true`): `∫(cmd_vx − vx) dt`, clamped to ±0.6, computed from the robot's own sensors exactly like the PID's integral. Gives a memoryless policy an "I term" (§4.4) | Encoders + gyro | — |
 
 - **Noise** is added to the IMU and encoder signals (`obs.noise` in the config), because real sensors are noisy.
 - **Scaling** keeps every input roughly in [−1, 1], which neural networks train better on.
@@ -165,6 +166,7 @@ Per step (100 per second). The weights are in `reward:` in the config.
 | `torque` | `−Σ action²` | 0.02 | Don't waste energy |
 | `action_rate` | `−Σ (action − last action)²` | 0.1 | Smooth commands (no motor buzzing) |
 | `fall` | −1, once | 20 | Falling is very bad |
+| `speed_integral` | `−speed_err_int²` | 0 (off) | **Optional** "hold your position". Needs `obs.speed_integral` (§4.4) |
 
 The `exp(−(error/σ)²)` form gives a reward of 1 when the error is 0, falling smoothly towards 0. σ sets "how close counts as good". Each term's per-step average is logged to TensorBoard under `terms/`, so you can see *which* part of the reward the policy is improving.
 
@@ -265,6 +267,86 @@ Same reward and settings as fix B; only `ppo.net_arch` changes. Each was evaluat
   - **Gentler gains.** Allowing for that filter, its effective gains are about 1.5 per rad of tilt and 0.30 per rad/s of tilt rate, against PID's 6.0 and 0.58. That's about 4× softer on tilt, with relatively more damping (Kd/Kp 0.20 vs 0.10). The `torque` penalty pays for a soft controller, so it uses the least torque of all.
 - **The drift is the missing I term.** PID *without* its I term drifts 1.28 m, close to every RL policy's 1.5–1.7 m. Full PID drifts only 0.21 m.
 
+### 4.3 Stage 2: driving and turning
+`configs/move.yaml`, 5M steps, starting from the fix B stand model (`--init-from`), took about 10 min. Evaluated on 20 seeds:
+
+| Test | PID | RL move model (64×64) |
+|---|---|---|
+| Drive course: survival | 100% | 100% |
+| Drive course: vx RMSE | 0.139 | 0.141 |
+| Drive course: wz RMSE | 0.080 | **0.036** (about 2× better turning) |
+| Drive course: max \|pitch\| | 8.9° | 15.3° |
+| Standing still: drift | 0.21 m | 0.47 m (the stand-only model drifted 1.63 m) |
+
+- **It drives differently from PID.** It leans hard and fast into each command change, reaches the new speed sooner and settles cleanly. PID overshoots and creeps, for example sitting at 0.55 m/s when 0.4 was commanded. Both briefly roll *backward* before driving forward. That's the non-minimum-phase behaviour from THEORY.md, and RL found it by itself.
+- **Practising many speeds made it better at standing still.** It drifts 0.47 m, against 1.63 m for the model trained only to stand. Driving practice taught it to actually track speed, including zero.
+- **Its weak spot is hard pushes while driving.** With 8 N pushes every 1.5–2.5 s on the drive course, it survived 75%, against 100% for PID.
+- **Drive it yourself** with `--scenario teleop` (§5).
+
+### 4.4 Giving the policy an I term
+The drift in §4.1–4.2 is the missing integral: PID *without* its I term drifts 1.28 m. A memoryless policy can't integrate, so we gave it the integral as an input (`obs.speed_integral`, §3.1). This used a linear actor with a 64×64 critic, standing still, on 20 seeds. A linear fit to full PID gives the target: an I weight of **−0.90**, which is `Kp × Ki_v` = 6.0 × 0.15.
+
+| Linear policy | I weight | I / P ratio | Drift |
+|---|---|---|---|
+| no integral input (§4.2) | — | — | 1.56 m |
+| + integral input | −0.015 | −0.02 | 1.32 m |
+| + integral input, `gamma: 0.995` (longer horizon) | −0.018 | −0.03 | 1.63 m |
+| **+ integral input + `reward.speed_integral: 2.0`** | **−0.076** | **−0.10** | **0.36 m** |
+| PID | −0.90 | −0.15 | 0.21 m |
+
+- **Giving it the input wasn't enough.** The policy could see the integral but had no reason to use it: the reward only cared about *speed* error, and a small steady speed error costs almost nothing.
+- **A longer horizon didn't help.** It wasn't a credit-assignment problem.
+- **Rewarding position-holding did.** With a penalty on the integral (`−speed_err_int²`), it learned a real I gain, with almost PID's I/P ratio, and drift fell about 4×. **Lesson: an agent only uses information the reward makes worth using.**
+- Config: [`configs/stand_linear_integral.yaml`](configs/stand_linear_integral.yaml).
+
+### 4.5 One 28-number equation that stands, drives and turns
+[`configs/move_linear_integral.yaml`](configs/move_linear_integral.yaml): driving commands, the integral input and the position reward, a linear actor (13 inputs × 2 outputs + 2 biases = **28 numbers**) and a 64×64 critic, 5M steps (about 9 min). Two runs: one with a **head start** (`--init-from` the §4.4 stand policy) and one **from scratch**. Evaluated on 20 seeds:
+
+| Test | PID | 64×64 move model (5,122 numbers) | **Linear, head start (28)** | Linear, scratch (28) |
+|---|---|---|---|---|
+| Drive: survival | 100% | 100% | 100% | 100% |
+| Drive: vx RMSE | 0.139 | 0.141 | **0.129** | 0.165 |
+| Drive: wz RMSE | 0.080 | **0.036** | 0.068 | 0.092 |
+| Stand: drift | 0.21 m | 0.47 m | **0.08 m** | 0.30 m |
+| Drive, 8 N pushes: survival | **100%** | 75% | 85% | **100%** |
+| Mean \|torque\| (drive) | 0.025 | 0.021 | 0.017 | **0.015** N·m |
+
+**The equation, next to PID's.** These are PID's gains as a linear fit under the same driving commands (R² = 0.99). *Forward* is the average of the two wheels; *turn* is (right − left) / 2.
+
+| Part | Input | PID | RL (head start) |
+|---|---|---|---|
+| forward | tilt (`grav_x`) | +5.83 | +1.07 |
+| forward | tilt rate (`gyro_y`) | +2.23 | +0.65 |
+| forward | wheel speeds (each) | +0.72 | +0.21 |
+| forward | `cmd_vx`: roll back first to tip forward | −1.45 | −0.31 |
+| forward | `speed_err_int`: the I term | −0.87 | −0.46 |
+| forward | last action (each) | 0.00 | +0.29 |
+| turn | yaw rate (`gyro_z`) | −0.54 | −0.44 |
+| turn | `cmd_wz` | +0.44 | +0.42 |
+| — | roll, roll rate, `grav_z`, bias | ≈ 0 | ≈ 0 |
+
+- **Every PID term appears with the same sign,** including the counter-intuitive negative `cmd_vx` (roll back to tip forward) and the I term. The turning gains are almost identical to PID's. Nobody told it PID's structure.
+- **What RL changed:**
+  - it adds a smoothing filter (reusing its last action, because of the `action_rate` penalty);
+  - it's about 2.3× gentler on tilt (the `torque` penalty);
+  - its I term is relatively about 3× stronger, which is why it **holds position better than PID** (0.08 m vs 0.21 m).
+- **Head start vs scratch:**
+  - the head start (a curriculum) gave better tracking and less drift;
+  - the scratch run settled on gentler gains and survived hard pushes better.
+
+  Different runs find different trade-offs, so compare across seeds before concluding.
+
+To print the gains of any linear policy:
+```python
+from stable_baselines3 import PPO
+from balance_bot import BalanceBotEnv
+net = PPO.load("runs/<run>/final_model.zip", device="cpu").policy.action_net   # Linear(13 -> 2)
+names = BalanceBotEnv({"obs": {"speed_integral": True}}).obs_names
+W = net.weight.detach().numpy()
+for n, l, r in zip(names, W[0], W[1]):
+    print(f"{n:<15} forward {(l + r) / 2:+.3f}   turn {(r - l) / 2:+.3f}")
+```
+
 PPO settings are under `ppo:` in the config. The defaults (`train.py`, `DEFAULT_PPO`) are:
 - 16 parallel environments, 512 steps each per update;
 - a 64×64 tanh MLP for the actor (`net_arch`) and the same for the critic (`vf_net_arch: null` means same as the actor);
@@ -282,7 +364,7 @@ python evaluate.py --model <model.zip | pid | zero> [--scenario stand|drive|cmd|
 | `--scenario stand` | Command (0, 0) for 10 s (the default) |
 | `--scenario drive` | Scripted: stand → 0.4 m/s → forward + turn → spin on the spot → reverse → stand (14 s) |
 | `--scenario cmd --vx 0.3 --wz 0.5` | A fixed command |
-| `--scenario teleop` | You drive: ↑/↓ speed, ←/→ turn, space stops |
+| `--scenario teleop` | You drive, with the click **inside the viewer window** first: **W/S** speed ±0.1 m/s, **A/D** turn ±0.25 rad/s, **X**/space stop, **P** push (random direction, red arrow), **N/M** weaker/stronger push, **R** reset. An on-screen panel shows the command, actual speed and pitch, and warns when you go beyond the training range. Random pushes are off unless you add `--auto-push` |
 | `--render` | Watch the first episode in the MuJoCo viewer (real-time) |
 | `--episodes 20` | Average the metrics over 20 random seeds |
 | `--nominal` / `--no-push` | Turn off randomisation and pushes / just pushes |
@@ -345,6 +427,8 @@ Any setting in `DEFAULT_CONFIG` in `balance_bot/env.py` (and `DEFAULT_PPO` in `t
 6. **Smaller network:** `ppo.net_arch: [8]`, then `ppo.net_arch: []`. The second is a *linear* policy: just 26 numbers, `torque = W·obs + b`. Try each with and without `ppo.vf_net_arch: [64, 64]` (a big critic), and see §4.2 for what we found. This is the bridge to stage 3.
 7. **Control rate:** `control_hz: 25` vs `100`. The robot falls within about 0.1 s, so how slow can control get before it fails?
 8. **Seeds:** train stage 1 three times, with `--seed 0`, `--seed 1` and `--seed 2`. How different are the results? (RL is noisy, so always compare across seeds.)
+9. **Memory instead of a hand-made integral:** train with `RecurrentPPO` (an LSTM policy, in `sb3-contrib`) and no `speed_err_int`. Does it learn to stop drifting by itself?
+10. **Find the limits by hand:** in `--scenario teleop`, raise the push strength with **M** until the linear policy and the 64×64 policy fall. Which survives more? Does the table in §4.5 agree?
 
 ---
 
@@ -355,7 +439,9 @@ r1_balance_bot/
 ├── docs/THEORY.md          ← inverted-pendulum physics, PID, why RL ≈ PID, the stage 3 plan
 ├── configs/
 │   ├── stand.yaml          ← stage 1 settings
-│   └── move.yaml           ← stage 2 settings
+│   ├── move.yaml           ← stage 2 settings
+│   ├── stand_linear_integral.yaml  ← stage 3: linear policy + I term, standing (§4.4)
+│   └── move_linear_integral.yaml   ← stage 3: one linear policy for stand + drive + turn (§4.5)
 ├── balance_bot/            ← the Python package (import balance_bot)
 │   ├── assets/balance_bot.xml   ← MuJoCo robot model
 │   ├── env.py              ← BalanceBotEnv (Gymnasium): obs, action, reward, motor, randomisation; DEFAULT_CONFIG

@@ -1,0 +1,28 @@
+# Stage 3, driving: ONE linear policy (28 numbers) for stand + drive + turn,
+# with the speed-error integral input (the "I" in PID).
+#
+#   python train.py --config configs/move_linear_integral.yaml \
+#       --init-from runs/stand_lin_int_<time>/final_model.zip      # optional head start
+#
+# Same commands as configs/move.yaml; same observation and reward extras as
+# configs/stand_linear_integral.yaml.
+name: move_lin_int
+
+env:
+  commands:
+    vx_range: [-0.6, 0.6]    # m/s
+    wz_range: [-1.5, 1.5]    # rad/s
+    zero_prob: 0.2
+    resample_seconds: [3.0, 5.0]
+  init:
+    pitch: 0.1
+  obs:
+    speed_integral: true     # input "speed_err_int" = ∫(vx_cmd - vx) dt, clamped to ±0.6
+  reward:
+    speed_integral: 2.0      # penalise speed_err_int^2: "be where the command says you should be"
+
+ppo:
+  total_timesteps: 5000000
+  learning_rate: 2.0e-4
+  net_arch: []               # linear actor: torque = W·obs + b
+  vf_net_arch: [64, 64]      # big critic (README §4.2)

@@ -59,6 +59,8 @@ So **near upright, the best policy should be approximately linear and look like 
 - use a recurrent policy (`RecurrentPPO` with an LSTM, in `sb3-contrib`);
 - stack several past observations.
 
+**What happened when we tried the first option** (README §4.4–4.5): giving the policy the integral as an input was *not* enough, because it barely used it. Adding a reward for holding position (`−speed_err_int²`) made it learn a real I gain. The final 28-number linear policy has every PID term with PID's signs, and holds position better than PID.
+
 ## 4. Stage 3 plan: a tiny model you can read
 Three approaches, from easiest to most interesting:
 

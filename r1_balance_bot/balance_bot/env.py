@@ -36,6 +36,8 @@ DEFAULT_CONFIG: dict = {
     "obs": {
         "wheel_encoders": True,        # include wheel speeds (needed to track / hold velocity)
         "last_action": True,           # include previous action
+        "speed_integral": False,       # add ∫(vx_cmd - vx) dt as an input: lets a memoryless policy act like the I in PID
+        "integral_limit": 0.6,         # anti-windup clamp, same as the PID (m/s · s)
         "noise": {                     # Gaussian noise std, applied to the RAW signals
             "gravity": 0.01,           # unit vector components
             "gyro": 0.02,              # rad/s
@@ -83,6 +85,7 @@ DEFAULT_CONFIG: dict = {
         "torque": 0.02,                # - sum(action^2)
         "action_rate": 0.1,            # - sum((action - prev_action)^2)
         "fall": 20.0,                  # - once, when the robot falls
+        "speed_integral": 0.0,         # - speed_err_int^2 : "hold your position" (needs obs.speed_integral)
     },
 }
 
@@ -136,6 +139,7 @@ class BalanceBotEnv(gym.Env):
         self.command = np.zeros(2)
         self._command_override: np.ndarray | None = None
         self.prev_action = np.zeros(2)
+        self.speed_integral = 0.0
         self.step_count = 0
         self._viewer = None
         self._renderer = None
@@ -182,6 +186,7 @@ class BalanceBotEnv(gym.Env):
         # Commands and pushes
         self.step_count = 0
         self.prev_action = np.zeros(2)
+        self.speed_integral = 0.0
         self._next_resample = 0
         self._sample_command()
         self._push_force = np.zeros(3)
@@ -212,6 +217,8 @@ class BalanceBotEnv(gym.Env):
         for k, v in terms.items():
             self._episode_terms[k] = self._episode_terms.get(k, 0.0) + v
         self.prev_action = a
+        if self.cfg["obs"]["speed_integral"]:
+            self._update_speed_integral()
         if self.step_count >= self._next_resample:
             self._sample_command()
 
@@ -253,7 +260,19 @@ class BalanceBotEnv(gym.Env):
         names += ["cmd_vx", "cmd_wz"]
         if self.cfg["obs"]["last_action"]:
             names += ["last_action_l", "last_action_r"]
+        if self.cfg["obs"]["speed_integral"]:
+            names += ["speed_err_int"]
         return names
+
+    def _update_speed_integral(self):
+        """Integrate the speed error from the robot's OWN sensors, exactly like the PID does.
+        Speed estimate: wheel radius × (mean encoder speed + pitch rate); the encoders measure
+        the wheel relative to the tilting chassis, so the pitch rate is added back."""
+        d = self.data
+        wheel = 0.5 * (d.sensor("enc_left").data[0] + d.sensor("enc_right").data[0])
+        vx_est = self.wheel_radius * (wheel + d.sensor("imu_gyro").data[1])
+        lim = self.cfg["obs"]["integral_limit"]
+        self.speed_integral = float(np.clip(self.speed_integral + (self.command[0] - vx_est) * self.dt, -lim, lim))
 
     def _get_obs(self) -> np.ndarray:
         o, d, rng = self.cfg["obs"], self.data, self.np_random
@@ -268,6 +287,8 @@ class BalanceBotEnv(gym.Env):
         parts.append([self.command[0], self.command[1] * sc["wz_cmd"]])
         if o["last_action"]:
             parts.append(self.prev_action)
+        if o["speed_integral"]:
+            parts.append([self.speed_integral])
         return np.concatenate(parts).astype(np.float32)
 
     # ------------------------------------------------------------- reward
@@ -283,6 +304,8 @@ class BalanceBotEnv(gym.Env):
             "torque": -w["torque"] * float(np.sum(a ** 2)),
             "action_rate": -w["action_rate"] * float(np.sum((a - self.prev_action) ** 2)),
         }
+        if w["speed_integral"]:
+            terms["speed_integral"] = -w["speed_integral"] * self.speed_integral ** 2
         return float(sum(terms.values())), terms
 
     # -------------------------------------------------------------- motor
@@ -309,6 +332,16 @@ class BalanceBotEnv(gym.Env):
     def _sample_push_time(self) -> int:
         p = self.cfg["push"]
         return self.step_count + int(self.np_random.uniform(*p["interval_seconds"]) / self.dt)
+
+    def push(self, fx: float, fy: float, duration: float | None = None):
+        """Shove the chassis with a horizontal force (N, world frame), e.g. from a keyboard key.
+        Works whether or not random pushes are enabled."""
+        self._push_force = np.array([fx, fy, 0.0])
+        self._push_steps_left = max(1, int((duration or self.cfg["push"]["duration"]) / self.sim_dt))
+
+    @property
+    def push_active(self) -> bool:
+        return self._push_steps_left > 0
 
     def _apply_push(self):
         p, d = self.cfg["push"], self.data

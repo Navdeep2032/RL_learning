@@ -16,7 +16,7 @@ Learning reinforcement learning (RL) from zero, from a table-based agent crossin
 | Workspace | Track | What you build | What you learn | Status |
 |---|---|---|---|---|
 | [`p1_qlearning`](p1_qlearning/) | RL fundamentals | Tabular Q-learning on FrozenLake, CliffWalking, Taxi. You write the core 10 lines | States, actions, rewards, value functions, TD learning, exploration, on- vs off-policy | Ready |
-| [`r1_balance_bot`](r1_balance_bot/) | Robotics + RL | A two-wheeled self-balancing robot in MuJoCo, trained with PPO: stand still → drive and turn → (next) distil into a tiny, PID-like model | Setting up a robot RL problem (observations, rewards, randomisation), training, evaluating, comparing with classical control | Stages 1–2 ready; stage 3 planned |
+| [`r1_balance_bot`](r1_balance_bot/) | Robotics + RL | A two-wheeled self-balancing robot in MuJoCo, trained with PPO: stand still → drive and turn (drive it yourself with the keyboard) → a 28-number linear policy that turns out to be PID-like | Setting up a robot RL problem (observations, rewards, randomisation), training, evaluating, comparing with classical control | Stages 1–3 ready |
 
 `pN_` = RL fundamentals, `rN_` = robotics with RL. To add your own, see [docs/NEW_WORKSPACE.md](docs/NEW_WORKSPACE.md).
 
